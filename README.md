@@ -1,10 +1,8 @@
 # Excel Trace Source
 
 **Where did this number come from?**
-Trace any value in an Excel report back to the original file, sheet and cell it came from.
-
-> **Status:** 💡 Idea stage. I'm sharing the concept first; code will come later.
-> Feedback is very welcome (see [Feedback](#feedback)).
+A small VBA add-in for Excel: click a formula cell and see the exact cell it reads from,
+jump there, jump back, and even edit that source cell without leaving the sheet you are on.
 
 [English](#english) · [Tiếng Việt](#tiếng-việt)
 
@@ -12,78 +10,97 @@ Trace any value in an Excel report back to the original file, sheet and cell it 
 
 ## English
 
-### The problem
+### Why
 
-In planning and reporting work, one number in a summary is often the end of a long chain:
-a cell points to another sheet, that sheet pulls from another workbook, and that workbook
-was pasted from a system export.
+In planning and reporting work, one number in a summary is often the end of a long chain of
+formulas across sheets and workbooks. When it looks wrong, Excel's *Trace Precedents* only shows
+arrows one level at a time, and with lookups (VLOOKUP, HLOOKUP, INDEX...) it points at the whole
+table, not the one cell the lookup actually returns.
 
-When a number looks wrong, you have to click through the formulas one level at a time to
-find where it really came from. Excel's built-in *Trace Precedents* shows one step per click
-and gets awkward across sheets and workbooks. It's slow, and easy to lose track.
+### What it does
 
-### The idea
+| Action | What happens |
+|---|---|
+| Click a formula cell | The status bar shows the source cell and its value |
+| `Ctrl+Shift+D` | Go to the source cell (if there are several, pick one from a list) |
+| `Ctrl+Shift+V` | Go back to where you jumped from (remembers up to 50 jumps) |
+| `Ctrl+Shift+N` | Reverse: which formulas in this workbook take their value from the selected cell |
+| `Ctrl+Shift+E` | Edit the source cell in a small box, without leaving your sheet. If the source is itself a formula, you can step deeper to the cell that was actually typed in |
+| `Ctrl+Shift+Z` | Undo the last `Ctrl+Shift+E` edit (last 30 edits) |
 
-Pick a cell, and the tool follows the formula chain all the way back to the raw input,
-then shows the whole path in one view:
+- Understands **HLOOKUP, VLOOKUP, XLOOKUP, INDEX, OFFSET, INDIRECT**: it finds the exact cell the lookup returns, not the whole table.
+- Also handles plain references such as `='Data'!B12` or `SUM(C5:C9)`, other sheets, and other open workbooks.
+- Read-only, except `Ctrl+Shift+E` / `Ctrl+Shift+Z`, which change only the one cell you confirm.
 
-```text
-Summary.xlsx › Report!F12        = SUM(Data!C2:C40)
-└─ Summary.xlsx › Data!C17       = '[Input.xlsx]Raw'!D9 * 1.02
-   └─ Input.xlsx › Raw!D9        = 1,250   ← original value (typed or pasted)
-```
+### Install
 
-*(Example uses made-up file names and numbers.)*
+Desktop Excel (Mac or Windows). VBA does not run in Excel on the web.
 
-**Core**
-- Follow references across sheets and across workbooks
-- Show the full chain as a tree, ending at the original typed or pasted value
+1. Download `src/TraceSource.bas` and `src/CTraceEvents.cls`.
+2. Open the Visual Basic Editor
+   (Windows: `Alt+F11`; Mac: **Tools › Macro › Visual Basic Editor**).
+3. Select a workbook (a new blank one is fine), then **File › Import File…** and import both files.
+4. Save that workbook as an **Excel Add-in (`.xlam`)** and turn it on in the Add-ins dialog,
+   or keep the code in your Personal Macro Workbook.
+5. It turns on automatically when the file opens. You can also run the macros `TraceOn` / `TraceOff`.
 
-**Possible extras**
-- Highlight risky spots along the way, e.g. numbers hard-coded inside formulas, or links to missing files
-- Export the trace as a simple report
+### Good to know
 
-### Who might find this useful
-
-Anyone who maintains multi-layer Excel reports: planners, project managers, analysts, finance teams.
+- If the source is in a **closed workbook**, open that workbook first.
+- `Ctrl+Shift+N` searches the **current workbook** only.
+- Like any macro that edits cells, `Ctrl+Shift+E` clears Excel's normal Undo list; use `Ctrl+Shift+Z` instead.
+- In recent Microsoft 365 versions, `Ctrl+Shift+V` is Excel's own *Paste Values* shortcut. While Trace Source is on,
+  it is used for "go back". Run `TraceOff` to get it back, or change `KEY_BACK` at the top of `TraceSource.bas`.
 
 ---
 
 ## Tiếng Việt
 
-### Vấn đề
+### Vì sao có tool này
 
-Trong công việc kế hoạch và báo cáo, một con số trong file tổng hợp thường là điểm cuối của
-cả một chuỗi: ô này trỏ sang sheet khác, sheet đó lấy từ một file khác, file đó lại được dán
-từ dữ liệu xuất ra từ hệ thống.
+Trong công việc kế hoạch và báo cáo, một con số trong file tổng hợp thường là điểm cuối của cả
+một chuỗi công thức qua nhiều sheet, nhiều file. Khi số có vẻ sai, *Trace Precedents* của Excel
+mỗi lần chỉ hiện một tầng mũi tên, và với hàm tra cứu (VLOOKUP, HLOOKUP, INDEX...) nó chỉ vào cả
+bảng chứ không chỉ đúng ô mà hàm thực sự lấy ra.
 
-Khi thấy một con số có vẻ sai, ta phải bấm lần theo từng công thức, từng tầng một, mới tìm ra
-nó thực sự lấy từ đâu. Chức năng *Trace Precedents* có sẵn của Excel mỗi lần bấm chỉ hiện một
-bước và khá bất tiện khi đi qua nhiều sheet, nhiều file. Vừa mất thời gian, vừa dễ lạc.
+### Tool làm được gì
 
-### Ý tưởng
+| Thao tác | Kết quả |
+|---|---|
+| Bấm vào ô có công thức | Thanh trạng thái hiện ô nguồn và giá trị của nó |
+| `Ctrl+Shift+D` | Nhảy tới ô nguồn (nếu có nhiều nguồn thì chọn từ danh sách) |
+| `Ctrl+Shift+V` | Quay lại chỗ vừa nhảy đi (nhớ tối đa 50 lần nhảy) |
+| `Ctrl+Shift+N` | Chiều ngược lại: những công thức nào trong file đang lấy giá trị từ ô đang chọn |
+| `Ctrl+Shift+E` | Sửa ô nguồn trong một hộp nhỏ, không cần rời sheet đang xem. Nếu ô nguồn cũng là công thức, có thể đi sâu tiếp tới ô được gõ tay |
+| `Ctrl+Shift+Z` | Hoàn tác lần sửa `Ctrl+Shift+E` gần nhất (nhớ 30 lần) |
 
-Chọn một ô, tool sẽ lần theo chuỗi công thức về tận dữ liệu gốc, rồi hiển thị toàn bộ đường đi
-trong một màn hình (xem ví dụ ở phần English phía trên, tên file và số liệu đều là giả).
+- Hiểu được **HLOOKUP, VLOOKUP, XLOOKUP, INDEX, OFFSET, INDIRECT**: tìm đúng ô mà hàm tra cứu trả về, không phải cả bảng.
+- Xử lý cả tham chiếu thường như `='Data'!B12` hay `SUM(C5:C9)`, sang sheet khác và file khác đang mở.
+- Chỉ đọc, trừ `Ctrl+Shift+E` / `Ctrl+Shift+Z`: hai phím này chỉ sửa đúng một ô bạn đã xác nhận.
 
-**Phần cốt lõi**
-- Lần theo tham chiếu qua nhiều sheet và nhiều file
-- Hiển thị cả chuỗi dạng cây, dừng ở giá trị gốc được gõ tay hoặc dán vào
+### Cài đặt
 
-**Có thể thêm sau**
-- Đánh dấu chỗ rủi ro trên đường đi, ví dụ số gõ cứng trong công thức, hoặc link tới file không còn tồn tại
-- Xuất kết quả truy nguồn thành báo cáo đơn giản
+Dùng cho Excel bản desktop (Mac hoặc Windows). VBA không chạy trên Excel bản web.
 
-### Ai có thể cần
+1. Tải `src/TraceSource.bas` và `src/CTraceEvents.cls`.
+2. Mở Visual Basic Editor (Windows: `Alt+F11`; Mac: **Tools › Macro › Visual Basic Editor**).
+3. Chọn một workbook (file trắng mới cũng được), vào **File › Import File…** và import cả hai file.
+4. Lưu workbook đó dưới dạng **Excel Add-in (`.xlam`)** rồi bật trong hộp thoại Add-ins,
+   hoặc để code trong Personal Macro Workbook.
+5. Tool tự bật khi mở file. Có thể chạy macro `TraceOn` / `TraceOff` để bật/tắt.
 
-Những ai phải duy trì báo cáo Excel nhiều tầng: planner, PM, chuyên viên phân tích, tài chính.
+### Lưu ý
+
+- Nếu ô nguồn nằm trong **file đang đóng**, hãy mở file đó trước.
+- `Ctrl+Shift+N` chỉ tìm trong **file hiện tại**.
+- Giống mọi macro sửa ô, `Ctrl+Shift+E` sẽ xoá lịch sử Undo bình thường của Excel; hãy dùng `Ctrl+Shift+Z` để hoàn tác.
+- Trên Microsoft 365 bản mới, `Ctrl+Shift+V` là phím tắt *Paste Values* có sẵn của Excel. Khi Trace Source đang bật,
+  phím này được dùng để "quay lại". Chạy `TraceOff` để lấy lại, hoặc đổi `KEY_BACK` ở đầu file `TraceSource.bas`.
 
 ---
 
 ## Feedback
 
-Have you run into this problem? What would you want the tool to show you?
-Please open an [Issue](../../issues) and tell me.
+Found a formula it can't trace, or have an idea? Please open an [Issue](../../issues).
 
-Bạn đã từng gặp vấn đề này chưa? Bạn muốn tool hiển thị những gì?
-Hãy mở một [Issue](../../issues) để góp ý nhé.
+Gặp công thức mà tool chưa lần ra được, hoặc có ý tưởng góp ý? Hãy mở một [Issue](../../issues) nhé.
