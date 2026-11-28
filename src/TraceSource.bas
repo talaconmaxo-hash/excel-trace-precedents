@@ -4,17 +4,27 @@ Attribute VB_Name = "TraceSource"
 '
 '   Click a formula cell -> status bar shows the source cell + value
 '   Ctrl+Shift+D         -> go to that source cell
-'   Ctrl+Shift+B         -> go back (remembers up to 50 jumps)
+'   Ctrl+Shift+B         -> go back one step
+'   Ctrl+Shift+H         -> home: straight back to the cell you started from
+'   Ctrl+Shift+J         -> history: every cell you visited, pick one
 '   Ctrl+Shift+N         -> reverse: which formulas take their value
 '                           from the selected cell (same workbook)
 '   Ctrl+Shift+E         -> edit the source cell in a small box,
 '                           without leaving the sheet you are on
 '   Ctrl+Shift+Z         -> undo the last Ctrl+Shift+E edit
 '
+'   BuildPicker (run once) -> lists open in a small window: arrow keys,
+'                             Enter to choose, Esc to cancel
+'
+' Two windows: the first Ctrl+Shift+D splits the file's window in two.
+' LEFT keeps your starting cell, RIGHT is where every jump happens.
+'   Ctrl+Shift+W -> close the right window, the left one goes back to full size
+'   (closing it with Cmd+W also works: the size comes back on your next click)
+'
 ' Understands HLOOKUP / VLOOKUP / XLOOKUP / INDEX / OFFSET / INDIRECT
 ' (finds the exact cell the lookup returns) and plain references
-' such as ='Data'!B12 or SUM(C5:C9).
-' Read-only, except Ctrl+Shift+E/Z: they change only the cell you confirm.
+' such as ='Data'!AB91 or SUM(C5:C9).
+' Read-only, except Ctrl+Shift+E / Ctrl+Shift+Z: they change only the cell you confirm.
 '
 '   TraceOn  = turn on  (runs automatically when Excel starts)
 '   TraceOff = turn off
@@ -22,7 +32,13 @@ Attribute VB_Name = "TraceSource"
 Option Explicit
 
 Public gTraceEvents As CTraceEvents
-Private mBack As Collection
+Private mTrail As Collection    ' cells of the current trip, first = where you started
+Private mHist As Collection     ' every cell visited (oldest first), max 60
+Private mMainWin As Object      ' window where the trip started (stays still)
+Private mNavWin As Object       ' second window where the jumps happen
+Private mSaveWb As String       ' file whose window was split, and its old size
+Private mSaveL As Double, mSaveT As Double, mSaveW As Double, mSaveH As Double
+Private mJustSplit As Boolean   ' the window was split just now
 Private mUndo As Collection
 Private mHdr As Range          ' header cell matched by the last H/VLOOKUP
 Private mLastInputs As Collection
@@ -33,6 +49,9 @@ Private Const KEY_BACK As String = "^+b"
 Private Const KEY_USERS As String = "^+n"
 Private Const KEY_EDIT As String = "^+e"
 Private Const KEY_UNDO As String = "^+z"
+Private Const KEY_HOME As String = "^+h"
+Private Const KEY_HIST As String = "^+j"
+Private Const KEY_SPLITX As String = "^+w"
 Private Const HINT As String = "      [Ctrl+Shift+D] go   [Ctrl+Shift+E] edit   [Ctrl+Shift+B] back"
 Private Const BOX_MAX As Long = 240        ' longest text one input box may hold
 
@@ -51,6 +70,9 @@ Public Sub TraceOn()
     Application.OnKey KEY_USERS, "'" & ThisWorkbook.Name & "'!FindDependents"
     Application.OnKey KEY_EDIT, "'" & ThisWorkbook.Name & "'!EditSource"
     Application.OnKey KEY_UNDO, "'" & ThisWorkbook.Name & "'!UndoSourceEdit"
+    Application.OnKey KEY_HOME, "'" & ThisWorkbook.Name & "'!GoHome"
+    Application.OnKey KEY_HIST, "'" & ThisWorkbook.Name & "'!ShowHistory"
+    Application.OnKey KEY_SPLITX, "'" & ThisWorkbook.Name & "'!CloseSplit"
     Application.StatusBar = "Trace Source is ON." & HINT & "   [Ctrl+Shift+N] used by"
 End Sub
 
@@ -61,6 +83,9 @@ Public Sub TraceOff()
     Application.OnKey KEY_USERS
     Application.OnKey KEY_EDIT
     Application.OnKey KEY_UNDO
+    Application.OnKey KEY_HOME
+    Application.OnKey KEY_HIST
+    Application.OnKey KEY_SPLITX
     Application.StatusBar = False
 End Sub
 
@@ -68,28 +93,33 @@ End Sub
 ' Called by CTraceEvents every time the selection changes
 '------------------------------------------------------------
 Public Sub ShowPreview(ByVal Target As Range)
-    Dim srcs As Collection, s As String
+    Dim srcs As Collection, s As String, onPath As Boolean
     On Error GoTo Quiet
 
+    RestoreIfAlone Target.Worksheet.Parent
+    onPath = OnPathCell(Target)
     If Target.Cells.CountLarge = 1 Then
         If Target.HasFormula Then
             Set srcs = FindSources(Target)
             If srcs.Count > 0 Then
-                s = "Source: " & Describe(srcs(1), Target)
+                s = Describe(srcs(1), Target)
                 If srcs.Count > 1 Then s = s & "   (+" & (srcs.Count - 1) & " more)"
-                Application.StatusBar = s & HINT
-                Exit Sub
             End If
         End If
     End If
 
-    If Not mBack Is Nothing Then
-        If mBack.Count > 0 Then
-            Application.StatusBar = "[Ctrl+Shift+B] back to " & Describe(mBack(mBack.Count), Target)
-            Exit Sub
-        End If
+    If onPath Then
+        ' 1) the path you followed, always in view while you are on it
+        s = "Path: " & PathText() & IIf(Len(s) > 0, "      Next: " & s, "")
+        Application.StatusBar = s & "      [D] go  [B] back  [H] home  [J] history  (Ctrl+Shift)"
+    ElseIf Len(s) > 0 Then
+        Application.StatusBar = "Source: " & s & HINT
+    ElseIf HasTrip() Then
+        Application.StatusBar = "[Ctrl+Shift+H] back to start " & StopName(mTrail(1)) & "      [Ctrl+Shift+J] history"
+    Else
+        Application.StatusBar = False
     End If
-
+    Exit Sub
 Quiet:
     Application.StatusBar = False
 End Sub
@@ -118,9 +148,8 @@ Public Sub GoToSource()
     pick = ChooseSource(c, srcs, "Go to which source?")
     If pick = 0 Then Exit Sub
 
-    PushBack c
     Set t = srcs(pick)
-    Application.Goto t, False
+    JumpTo t, c
     Exit Sub
 EH:
     MsgBox "Cannot jump: " & Err.Description, vbExclamation, "Trace Source"
@@ -130,19 +159,515 @@ End Sub
 ' Ctrl+Shift+B : go back to where you jumped from
 '------------------------------------------------------------
 Public Sub GoBack()
-    Dim r As Range
-    If mBack Is Nothing Then Exit Sub
-    Do While mBack.Count > 0
-        Set r = mBack(mBack.Count)
-        mBack.Remove mBack.Count
-        On Error Resume Next
-        Application.Goto r, False
-        If Err.Number = 0 Then Exit Sub
-        Err.Clear
-        On Error GoTo 0
-    Loop
+    On Error GoTo EH
+    If HasTrip() Then
+        If mTrail.Count > 1 Then
+            mTrail.Remove mTrail.Count
+            If mTrail.Count = 1 Then
+                GoHome
+            Else
+                ShowInNav mTrail(mTrail.Count)
+            End If
+            Exit Sub
+        End If
+    End If
     Application.StatusBar = "Nothing to go back to."
+    Exit Sub
+EH:
+    MsgBox Fit("Cannot go back: " & Err.Description), vbExclamation, "Trace Source"
 End Sub
+
+'------------------------------------------------------------
+' Ctrl+Shift+H : straight back to the cell where the trip started
+'------------------------------------------------------------
+Public Sub GoHome()
+    Dim o As Range, w As Object
+    On Error GoTo EH
+    If Not HasTrip() Then
+        Application.StatusBar = "No starting cell yet - press Ctrl+Shift+D on a formula first."
+        Exit Sub
+    End If
+    Set o = mTrail(1)
+    Do While mTrail.Count > 1
+        mTrail.Remove mTrail.Count
+    Loop
+    On Error Resume Next
+    Set w = LeftWindow(o.Worksheet.Parent)          ' your starting cell is on the left
+    If o.Worksheet.Parent.Windows.Count >= 2 Then w.Activate
+    On Error GoTo EH
+    Application.Goto o, False
+    Exit Sub
+EH:
+    MsgBox Fit("Cannot go home: " & Err.Description), vbExclamation, "Trace Source"
+End Sub
+
+'------------------------------------------------------------
+' Ctrl+Shift+J : every cell you visited (newest first), pick one
+'------------------------------------------------------------
+Public Sub ShowHistory()
+    Dim items As New Collection, refs As New Collection, k As Long, pick As Long
+    Dim r As Range, s As String, head As String
+
+    On Error GoTo EH
+    If mHist Is Nothing Then GoTo NoHist
+    If mHist.Count = 0 Then GoTo NoHist
+    For k = mHist.Count To 1 Step -1
+        s = ""
+        On Error Resume Next
+        Set r = Nothing
+        Set r = mHist(k)
+        s = HistDesc(r)
+        On Error GoTo EH
+        If Len(s) > 0 Then
+            items.Add s
+            refs.Add r
+        End If
+    Next k
+    If items.Count = 0 Then GoTo NoHist
+    If HasTrip() Then head = "Start: " & HistDesc(mTrail(1)) & vbNewLine
+
+    pick = PickFromList("Cells you visited - newest first", head, items, "", "1")
+    If pick < 1 Then Exit Sub
+    Set r = refs(pick)
+    If HasTrip() Then
+        If SameCell(r, mTrail(1)) Then
+            GoHome
+            Exit Sub
+        End If
+    End If
+    JumpTo r, ActiveCell
+    Exit Sub
+NoHist:
+    Application.StatusBar = "No history yet - press Ctrl+Shift+D on a formula first."
+    Exit Sub
+EH:
+    MsgBox Fit("History: " & Err.Description), vbExclamation, "Trace Source"
+End Sub
+
+' Every jump comes here: keeps the path, the history and the windows
+Private Sub JumpTo(ByVal t As Range, ByVal fromCell As Range)
+    Dim cont As Boolean
+    If HasTrip() Then
+        If SameCell(mTrail(mTrail.Count), fromCell) Then
+            cont = True
+        ElseIf IsNavWindow(ActiveWindow) Then
+            mTrail.Add fromCell                 ' you moved by hand in the right window
+            cont = True
+        End If
+    End If
+    If Not cont Then                            ' a new trip starts here
+        Set mTrail = New Collection
+        mTrail.Add fromCell
+        Set mMainWin = ActiveWindow
+        AddHist fromCell
+    End If
+    mTrail.Add t
+    If mTrail.Count > 40 Then mTrail.Remove 2   ' keep the starting cell
+    AddHist t
+    ShowInNav t
+End Sub
+
+' Show a cell in the right-hand window (split first if needed)
+Private Sub ShowInNav(ByVal t As Range)
+    Dim w As Object, fresh As Boolean
+    mJustSplit = False
+    Set w = NavWindowFor(t.Worksheet.Parent)
+    fresh = mJustSplit
+    mJustSplit = False
+    If Not w Is Nothing Then
+        On Error Resume Next
+        w.Activate
+        If fresh And Abs(ActiveWindow.Left - w.Left) > 5 Then SwapPlaces t.Worksheet.Parent
+        On Error GoTo 0
+    End If
+    Application.Goto t, False
+End Sub
+
+' Window to jump in = the RIGHT-hand window of the target's file.
+' One window -> it is split in two first. Two windows on top of each other
+' -> they are put side by side first. Windows are told apart only by where
+' they sit on screen: Excel for Mac gives both the same title and hands the
+' new window back a moment late.
+Private Function NavWindowFor(ByVal wb As Workbook) As Object
+    On Error Resume Next
+    If wb.Windows.Count = 1 And wb.Name = ActiveWorkbook.Name Then SplitWindow wb
+    If wb.Windows.Count < 2 Then Exit Function
+    If SameLeft(wb) And wb.Windows.Count = 2 Then ArrangeTwo wb
+    If SameLeft(wb) Then Exit Function          ' could not place them: jump in place
+    Set NavWindowFor = RightWindow(wb)
+End Function
+
+' One window -> two. Both start on your cell.
+Private Sub SplitWindow(ByVal wb As Workbook)
+    Dim k As Long
+    On Error Resume Next
+    ActiveWindow.NewWindow
+    For k = 1 To 50                             ' give Excel a moment to add it
+        If wb.Windows.Count >= 2 Then Exit For
+        DoEvents
+    Next k
+    If wb.Windows.Count >= 2 Then
+        ArrangeTwo wb
+        mJustSplit = True
+    End If
+End Sub
+
+' Left half / right half of the space the window had
+Private Sub ArrangeTwo(ByVal wb As Workbook)
+    Dim w1 As Object, w2 As Object
+    Dim sl As Double, st As Double, sw As Double, sh As Double
+    On Error Resume Next
+    Set w1 = wb.Windows(1)
+    Set w2 = wb.Windows(2)
+    w1.WindowState = xlNormal
+    w2.WindowState = xlNormal
+    sl = w1.Left: st = w1.Top: sw = w1.Width: sh = w1.Height
+    If w2.Width > sw Then
+        sl = w2.Left: st = w2.Top: sw = w2.Width: sh = w2.Height
+    End If
+    If mSaveWb <> wb.Name Then                  ' remember the size, to give it back later
+        mSaveWb = wb.Name: mSaveL = sl: mSaveT = st: mSaveW = sw: mSaveH = sh
+    End If
+    ' sizes first, then move: macOS will not push a window past the screen edge
+    w1.Width = sw / 2: w1.Height = sh
+    w2.Width = sw / 2: w2.Height = sh
+    w1.Top = st: w1.Left = sl
+    w2.Top = st: w2.Left = sl + sw / 2
+End Sub
+
+Private Function RightWindow(ByVal wb As Workbook) As Object
+    Dim x As Object, best As Object, bestL As Double
+    On Error Resume Next
+    bestL = -1E+30
+    For Each x In wb.Windows
+        If x.Left > bestL Then
+            bestL = x.Left
+            Set best = x
+        End If
+    Next x
+    Set RightWindow = best
+End Function
+
+Private Function LeftWindow(ByVal wb As Workbook) As Object
+    Dim x As Object, best As Object, bestL As Double
+    On Error Resume Next
+    bestL = 1E+30
+    For Each x In wb.Windows
+        If x.Left < bestL Then
+            bestL = x.Left
+            Set best = x
+        End If
+    Next x
+    Set LeftWindow = best
+End Function
+
+' Swap the two windows' places (used once, right after a split, when both
+' still show the same cell and Excel would not switch to the right one)
+Private Sub SwapPlaces(ByVal wb As Workbook)
+    Dim lw As Object, rw As Object, ll As Double, rl As Double
+    On Error Resume Next
+    Set lw = LeftWindow(wb)
+    Set rw = RightWindow(wb)
+    ll = lw.Left
+    rl = rw.Left
+    rw.Left = ll
+    lw.Left = rl
+End Sub
+
+Private Function SameLeft(ByVal wb As Workbook) As Boolean
+    Dim x As Object, first As Double, k As Long
+    On Error Resume Next
+    SameLeft = True
+    For Each x In wb.Windows
+        k = k + 1
+        If k = 1 Then
+            first = x.Left
+        ElseIf Abs(x.Left - first) > 5 Then
+            SameLeft = False
+        End If
+    Next x
+End Function
+
+' Back to one window: give it the size it had before the split
+Private Sub RestoreIfAlone(ByVal wb As Workbook)
+    On Error Resume Next
+    If Len(mSaveWb) = 0 Then Exit Sub
+    If wb.Name <> mSaveWb Then Exit Sub
+    If wb.Windows.Count <> 1 Then Exit Sub
+    With wb.Windows(1)
+        .Left = mSaveL
+        .Top = mSaveT
+        .Width = mSaveW
+        .Height = mSaveH
+    End With
+    mSaveWb = ""
+End Sub
+
+'------------------------------------------------------------
+' Ctrl+Shift+W : close the right window, the left one gets its size back
+'------------------------------------------------------------
+Public Sub CloseSplit()
+    Dim wb As Workbook, x As Object, best As Object, bestL As Double
+    On Error GoTo EH
+    Set wb = ActiveWorkbook
+    If wb.Windows.Count < 2 Then
+        Application.StatusBar = "Only one window is open."
+        Exit Sub
+    End If
+    bestL = -1E+30
+    For Each x In wb.Windows
+        If x.Left > bestL Then
+            bestL = x.Left
+            Set best = x
+        End If
+    Next x
+    best.Close                                ' closes that window only, not the file
+    RestoreIfAlone wb
+    wb.Windows(1).Activate
+    Exit Sub
+EH:
+    MsgBox Fit("Cannot close the window: " & Err.Description), vbExclamation, "Trace Source"
+End Sub
+
+' Are you in the right-hand window (where jumps happen)?
+Private Function IsNavWindow(ByVal w As Object) As Boolean
+    Dim wb As Workbook, r As Object
+    On Error Resume Next
+    Set wb = w.Parent
+    If wb.Windows.Count < 2 Then Exit Function
+    If SameLeft(wb) Then Exit Function
+    Set r = RightWindow(wb)
+    IsNavWindow = (Abs(w.Left - r.Left) < 5)
+End Function
+
+Private Function HasTrip() As Boolean
+    If mTrail Is Nothing Then Exit Function
+    HasTrip = (mTrail.Count > 0)
+End Function
+
+Private Function SameCell(ByVal a As Range, ByVal b As Range) As Boolean
+    On Error Resume Next
+    SameCell = (a.Worksheet.Parent.Name = b.Worksheet.Parent.Name) And _
+               (a.Worksheet.Name = b.Worksheet.Name) And (a.Address = b.Address)
+End Function
+
+' Is this cell one of the stops of the current trip?
+Private Function OnPathCell(ByVal c As Range) As Boolean
+    Dim k As Long
+    If Not HasTrip() Then Exit Function
+    If mTrail.Count < 2 Then Exit Function
+    For k = 1 To mTrail.Count
+        If SameCell(mTrail(k), c) Then
+            OnPathCell = True
+            Exit Function
+        End If
+    Next k
+End Function
+
+' "Report!M39 > Data!AB91 > AC158" (sheet named only when it changes)
+Private Function PathText() As String
+    Dim k As Long, s As String, prev As String, r As Range
+    On Error Resume Next
+    For k = 1 To mTrail.Count
+        Set r = mTrail(k)
+        If k > 1 Then s = s & "  >  "
+        If r.Worksheet.Parent.Name & "|" & r.Worksheet.Name <> prev Then s = s & r.Worksheet.Name & "!"
+        s = s & r.Address(False, False)
+        If k = 1 Then s = s & " (" & Left$(r.Text, 15) & ")"
+        prev = r.Worksheet.Parent.Name & "|" & r.Worksheet.Name
+    Next k
+    If Len(s) > 140 Then s = Left$(s, 40) & " ... " & Right$(s, 90)
+    PathText = s
+End Function
+
+Private Function StopName(ByVal r As Range) As String
+    On Error Resume Next
+    StopName = r.Worksheet.Name & "!" & r.Address(False, False)
+End Function
+
+' "Data!AB91 = 4,120   Line A" for the history list
+Private Function HistDesc(ByVal r As Range) As String
+    Dim s As String, lbl As String
+    s = r.Worksheet.Name & "!" & r.Address(False, False)
+    If r.Cells.CountLarge = 1 Then s = s & " = " & Left$(r.Text, 15)
+    lbl = RowLabel(r.Cells(1, 1))
+    If Len(lbl) > 0 Then s = s & "   " & Left$(lbl, 22)
+    HistDesc = s
+End Function
+
+Private Sub AddHist(ByVal r As Range)
+    If mHist Is Nothing Then Set mHist = New Collection
+    If mHist.Count > 0 Then
+        If SameCell(mHist(mHist.Count), r) Then Exit Sub
+    End If
+    mHist.Add r
+    If mHist.Count > 60 Then mHist.Remove 1
+End Sub
+
+'------------------------------------------------------------
+' BuildPicker : creates the small list window (frmPick): arrow keys + Enter,
+' or type the number of a line. Run it again later to refresh the window's
+' code (needed once after updating this module).
+' Excel for Mac cannot draw a UserForm by hand, so this macro builds it.
+' Needs: Excel > Preferences > Security > "Trust access to the VBA project
+' object model" (you can untick it again afterwards).
+'------------------------------------------------------------
+Public Sub BuildPicker()
+    Dim comps As Object, vbc As Object, ctl As Object, x As Object
+
+    On Error Resume Next
+    Set comps = ThisWorkbook.VBProject.VBComponents
+    On Error GoTo EH
+    If comps Is Nothing Then
+        MsgBox "Please turn on:" & vbNewLine & "Excel > Preferences > Security >" & vbNewLine & _
+               "Trust access to the VBA project object model." & vbNewLine & _
+               "Then run BuildPicker again.", vbExclamation, "Trace Source"
+        Exit Sub
+    End If
+    On Error Resume Next
+    Set x = comps("frmPick")
+    On Error GoTo EH
+    If Not x Is Nothing Then                          ' already there: refresh its code only
+        With x.CodeModule
+            If .CountOfLines > 0 Then .DeleteLines 1, .CountOfLines
+            .AddFromString FormCode()
+        End With
+        If Len(ThisWorkbook.Path) > 0 Then ThisWorkbook.Save    ' a new workbook: save it yourself
+        MsgBox "frmPick updated. In the list you can now type a number to pick a line.", _
+               vbInformation, "Trace Source"
+        Exit Sub
+    End If
+
+    Set vbc = comps.Add(3)                              ' 3 = UserForm
+    vbc.Name = "frmPick"
+    vbc.Properties("Caption") = "Trace Source"
+    vbc.Properties("Width") = 430
+    vbc.Properties("Height") = 290
+
+    Set ctl = vbc.Designer.Controls.Add("Forms.Label.1")
+    ctl.Name = "lblHead"
+    ctl.Left = 10: ctl.Top = 6: ctl.Width = 404: ctl.Height = 32
+    ctl.WordWrap = True
+    ctl.Font.Size = 12
+
+    Set ctl = vbc.Designer.Controls.Add("Forms.ListBox.1")
+    ctl.Name = "lstItems"
+    ctl.Left = 10: ctl.Top = 42: ctl.Width = 404: ctl.Height = 166
+    ctl.Font.Size = 13
+
+    Set ctl = vbc.Designer.Controls.Add("Forms.CommandButton.1")
+    ctl.Name = "btnOK"
+    ctl.Caption = "OK"
+    ctl.Default = True
+    ctl.Left = 246: ctl.Top = 216: ctl.Width = 80: ctl.Height = 28
+
+    Set ctl = vbc.Designer.Controls.Add("Forms.CommandButton.1")
+    ctl.Name = "btnCancel"
+    ctl.Caption = "Cancel"
+    ctl.Cancel = True
+    ctl.Left = 334: ctl.Top = 216: ctl.Width = 80: ctl.Height = 28
+
+    With vbc.CodeModule
+        If .CountOfLines > 0 Then .DeleteLines 1, .CountOfLines
+        .AddFromString FormCode()
+    End With
+    If Len(ThisWorkbook.Path) > 0 Then ThisWorkbook.Save        ' a new workbook: save it yourself
+    MsgBox "Done. Lists now open in a small window:" & vbNewLine & _
+           "arrow keys to move, Enter to choose, Esc to cancel.", vbInformation, "Trace Source"
+    Exit Sub
+EH:
+    MsgBox Fit("BuildPicker stopped: " & Err.Description), vbExclamation, "Trace Source"
+End Sub
+
+' Code that goes inside frmPick (written by BuildPicker)
+Private Function FormCode() As String
+    Dim s As String
+    s = s & "Option Explicit" & vbLf
+    s = s & "Public Choice As Long" & vbLf
+    s = s & "Private mBase As Long" & vbLf
+    s = s & "Private mTyped As Long" & vbLf
+    s = s & "" & vbLf
+    s = s & "Public Sub Setup(ByVal title As String, ByVal head As String, ByVal lines As Collection, ByVal base As Long, ByVal sel As Long)" & vbLf
+    s = s & "    Dim k As Long" & vbLf
+    s = s & "    Choice = -1" & vbLf
+    s = s & "    mBase = base" & vbLf
+    s = s & "    mTyped = 0" & vbLf
+    s = s & "    Me.Caption = title" & vbLf
+    s = s & "    lblHead.Caption = head" & vbLf
+    s = s & "    lstItems.Clear" & vbLf
+    s = s & "    For k = 1 To lines.Count" & vbLf
+    s = s & "        lstItems.AddItem lines(k)" & vbLf
+    s = s & "    Next k" & vbLf
+    s = s & "    If sel >= 0 And sel < lstItems.ListCount Then lstItems.ListIndex = sel Else lstItems.ListIndex = 0" & vbLf
+    s = s & "End Sub" & vbLf
+    s = s & "" & vbLf
+    s = s & "Private Sub PickNow()" & vbLf
+    s = s & "    If lstItems.ListIndex < 0 Then Exit Sub" & vbLf
+    s = s & "    Choice = lstItems.ListIndex + mBase" & vbLf
+    s = s & "    Me.Hide" & vbLf
+    s = s & "End Sub" & vbLf
+    s = s & "" & vbLf
+    s = s & "Private Sub UserForm_Activate()" & vbLf
+    s = s & "    lstItems.SetFocus" & vbLf
+    s = s & "End Sub" & vbLf
+    s = s & "" & vbLf
+    s = s & "Private Sub btnOK_Click()" & vbLf
+    s = s & "    PickNow" & vbLf
+    s = s & "End Sub" & vbLf
+    s = s & "" & vbLf
+    s = s & "Private Sub btnCancel_Click()" & vbLf
+    s = s & "    Choice = -1" & vbLf
+    s = s & "    Me.Hide" & vbLf
+    s = s & "End Sub" & vbLf
+    s = s & "" & vbLf
+    s = s & "Private Sub lstItems_DblClick(ByVal Cancel As MSForms.ReturnBoolean)" & vbLf
+    s = s & "    PickNow" & vbLf
+    s = s & "End Sub" & vbLf
+    s = s & "" & vbLf
+    s = s & "Private Sub lstItems_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)" & vbLf
+    s = s & "    Dim d As Long, n As Long, maxNum As Long" & vbLf
+    s = s & "    If KeyCode = 13 Then" & vbLf
+    s = s & "        PickNow" & vbLf
+    s = s & "        Exit Sub" & vbLf
+    s = s & "    End If" & vbLf
+    s = s & "    If KeyCode = 27 Then" & vbLf
+    s = s & "        Choice = -1" & vbLf
+    s = s & "        Me.Hide" & vbLf
+    s = s & "        Exit Sub" & vbLf
+    s = s & "    End If" & vbLf
+    s = s & "    d = -1" & vbLf
+    s = s & "    If KeyCode >= 48 And KeyCode <= 57 Then d = KeyCode - 48" & vbLf
+    s = s & "    If KeyCode >= 96 And KeyCode <= 105 Then d = KeyCode - 96" & vbLf
+    s = s & "    If d < 0 Then" & vbLf
+    s = s & "        mTyped = 0" & vbLf
+    s = s & "        Exit Sub" & vbLf
+    s = s & "    End If" & vbLf
+    s = s & "    KeyCode = 0" & vbLf
+    s = s & "    maxNum = lstItems.ListCount - 1 + mBase" & vbLf
+    s = s & "    n = mTyped * 10 + d" & vbLf
+    s = s & "    If n > maxNum Then n = d" & vbLf
+    s = s & "    If n < mBase Or n > maxNum Then" & vbLf
+    s = s & "        mTyped = 0" & vbLf
+    s = s & "        Exit Sub" & vbLf
+    s = s & "    End If" & vbLf
+    s = s & "    lstItems.ListIndex = n - mBase" & vbLf
+    s = s & "    If n = 0 Or n * 10 > maxNum Then" & vbLf
+    s = s & "        mTyped = 0" & vbLf
+    s = s & "        PickNow" & vbLf
+    s = s & "    Else" & vbLf
+    s = s & "        mTyped = n" & vbLf
+    s = s & "    End If" & vbLf
+    s = s & "End Sub" & vbLf
+    s = s & "" & vbLf
+    s = s & "Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)" & vbLf
+    s = s & "    If CloseMode = 0 Then" & vbLf
+    s = s & "        Cancel = True" & vbLf
+    s = s & "        Choice = -1" & vbLf
+    s = s & "        Me.Hide" & vbLf
+    s = s & "    End If" & vbLf
+    s = s & "End Sub" & vbLf
+    FormCode = s
+End Function
 
 ' 1 source -> 1; several -> ask; 0 = cancelled
 Private Function ChooseSource(ByVal c As Range, ByVal srcs As Collection, ByVal title As String) As Long
@@ -154,7 +679,8 @@ Private Function ChooseSource(ByVal c As Range, ByVal srcs As Collection, ByVal 
     For k = 1 To srcs.Count
         items.Add ShortDesc(srcs(k), c)
     Next k
-    pick = PickFromList(title, "", items, "", "1")
+    pick = PickFromList(title, "From " & c.Worksheet.Name & "!" & c.Address(False, False) & " = " & _
+                        Left$(c.Text, 20) & vbNewLine & Left$(c.Formula, 55) & vbNewLine, items, "", "1")
     If pick > 0 Then ChooseSource = pick                ' 0 = cancelled
 End Function
 
@@ -168,6 +694,30 @@ Private Function PickFromList(ByVal title As String, ByVal head As String, ByVal
     Const FOOT As Long = 24                             ' room for the "more" line and "Number:"
     Dim first As Long, last As Long, k As Long, n As Long
     Dim msg As String, ln As String, ans As String
+    Dim f As Object, lines As Collection, base As Long
+
+    ' The list window (made once by BuildPicker): arrow keys + Enter
+    On Error Resume Next
+    Set f = VBA.UserForms.Add("frmPick")
+    On Error GoTo 0
+    If Not f Is Nothing Then
+        Set lines = New Collection
+        If Len(zeroText) > 0 Then lines.Add "0)  " & zeroText
+        For k = 1 To items.Count
+            lines.Add k & ")  " & items(k)
+        Next k
+        If Len(zeroText) > 0 Then base = 0 Else base = 1
+        f.Setup Left$(title, 80), head, lines, base, CLng(Val(defaultAns)) - base
+        On Error Resume Next
+        f.Controls("lstItems").MatchEntry = 0             ' type a number to jump to that line
+        On Error GoTo 0
+        f.Show
+        PickFromList = f.Choice
+        Unload f
+        Exit Function
+    End If
+
+    ' No list window yet: short input boxes, "+" = next page
     first = 1
     Do
         msg = head
@@ -209,7 +759,7 @@ Private Function Fit(ByVal s As String) As String
     Fit = s
 End Function
 
-' Short "Sheet!A1 = 123" for list lines (no file name, max 32 characters)
+' Short "Sheet!A1 = 123" for list lines (no file name, max 60 characters)
 Private Function ShortDesc(ByVal r As Range, ByVal fromCell As Range) As String
     Dim a As String
     a = r.Address(False, False)
@@ -220,7 +770,7 @@ Private Function ShortDesc(ByVal r As Range, ByVal fromCell As Range) As String
     Else
         a = a & " (" & r.Cells.CountLarge & " cells)"
     End If
-    If Len(a) > 32 Then a = Left$(a, 30) & ".."
+    If Len(a) > 60 Then a = Left$(a, 58) & ".."
     ShortDesc = a
 End Function
 
@@ -264,12 +814,12 @@ Public Sub EditSource()
     If pick = 0 Then Exit Sub
     Set t = srcs(pick)
 
-    ' The source is itself a formula (e.g. =C12+D14): offer to go one
+    ' The source is itself a formula (e.g. =AC22+AD14): offer to go one
     ' level deeper to the cell that is really typed in, instead of the formula.
     path = c.Address(False, False) & " > " & t.Worksheet.Name & "!" & t.Address(False, False)
     Do While t.HasFormula And t.Cells.CountLarge = 1 And depth < 12
         Application.StatusBar = "Path: " & path
-        pick = ChooseInput(t)
+        pick = ChooseInput(t, path)
         If pick < 0 Then Exit Sub                    ' Cancel
         If pick = 0 Then Exit Do                     ' edit this formula itself
         Set prevT = t
@@ -305,13 +855,14 @@ Public Sub EditSource()
     msg = msg & "Left: " & Left$(NeighborText(t, -1), 12) & "   Right: " & Left$(NeighborText(t, 1), 12) & vbNewLine
     msg = msg & "Now: " & Left$(t.Text, 16) & "   (" & c.Address(False, False) & ": " & Left$(c.Text, 16) & ")" & vbNewLine
     If t.HasFormula Then msg = msg & "This cell is a formula." & vbNewLine
-    msg = msg & "New value:"
+    msg = msg & "New value, or +50 / -50 to add to it:"
 
     ' VBA.InputBox returns exactly what was typed. (Application.InputBox
     ' would calculate anything that starts with "=" - that caused "Error 2015".)
     newF = VBA.InputBox(Fit(msg), Left$("Edit " & t.Worksheet.Name & "!" & t.Address(False, False), 80), oldF)
     If Len(newF) = 0 Then Exit Sub                     ' Cancel (or emptied)
     If newF = oldF Then Exit Sub                       ' nothing changed
+    newF = AddToValue(oldF, newF)                      ' "+50" / "-50" = add to what is there
     If t.HasFormula And Left$(newF, 1) <> "=" Then
         If MsgBox(Fit(t.Address(False, False) & " is a formula:" & vbNewLine & Left$(oldF, 80) & vbNewLine & vbNewLine & _
                   "Replace it with the fixed value " & Left$(newF, 30) & "?"), vbYesNo + vbQuestion, "Edit source") <> vbYes Then Exit Sub
@@ -330,6 +881,27 @@ Public Sub EditSource()
 EH:
     MsgBox Fit("Cannot edit: " & Err.Description), vbExclamation, "Edit source"
 End Sub
+
+' Typed "+50" or "-50" (just a sign and a number): add it to what is there.
+'   number 67009  + "+50"  -> 67059
+'   formula =X    + "+50"  -> =X+50   (the formula stays, 50 is added on top)
+' Anything else is used as typed. To put in a negative number, type =-50.
+Private Function AddToValue(ByVal oldF As String, ByVal typed As String) As String
+    Dim s As String, sign As String
+    AddToValue = typed
+    s = Trim$(typed)
+    If Len(s) < 2 Then Exit Function
+    sign = Left$(s, 1)
+    If sign <> "+" And sign <> "-" Then Exit Function
+    If Not IsNumeric(Mid$(s, 2)) Then Exit Function
+    If Left$(oldF, 1) = "=" Then
+        AddToValue = oldF & sign & Trim$(Mid$(s, 2))
+    ElseIf Len(Trim$(oldF)) = 0 Then
+        AddToValue = CStr(Val(sign & Mid$(s, 2)))
+    ElseIf IsNumeric(oldF) Then
+        AddToValue = CStr(CDbl(oldF) + CDbl(sign & Trim$(Mid$(s, 2))))
+    End If
+End Function
 
 '------------------------------------------------------------
 ' Ctrl+Shift+Z : undo the last Ctrl+Shift+E edit
@@ -357,7 +929,7 @@ End Sub
 ' t is a formula: list its single-cell inputs so you can edit the typed
 ' number instead of the formula. Returns -1 = cancel, 0 = the formula itself,
 ' n = input n (kept in mLastInputs). Suggests the first typed value.
-Private Function ChooseInput(ByVal t As Range) As Long
+Private Function ChooseInput(ByVal t As Range, ByVal path As String) As Long
     Dim srcs As Collection, x As Variant, items As New Collection
     Dim k As Long, defPick As Long, head As String, s As String
 
@@ -381,7 +953,7 @@ Private Function ChooseInput(ByVal t As Range) As Long
         End If
         items.Add s
     Next k
-    head = t.Address(False, False) & " " & Left$(t.Formula, 40) & vbNewLine
+    head = "Path: " & Left$(path, 50) & vbNewLine & t.Address(False, False) & " " & Left$(t.Formula, 40) & vbNewLine
     ChooseInput = PickFromList("Pick the [typed] cell, not yesterday's total", _
                                head, items, "edit this formula", CStr(defPick))
 End Function
@@ -417,18 +989,12 @@ Private Function NeighborText(ByVal t As Range, ByVal dx As Long) As String
     End If
 End Function
 
-Private Sub PushBack(ByVal r As Range)
-    If mBack Is Nothing Then Set mBack = New Collection
-    mBack.Add r
-    If mBack.Count > 50 Then mBack.Remove 1
-End Sub
-
 '------------------------------------------------------------
 ' Ctrl+Shift+N : which formulas take their value from this cell?
 '   Same sheet  : Excel's own direct-dependents list, then checked
 '   Other sheets: formulas that mention this sheet's name, then checked
 '   "Checked" = the lookup really lands on this cell, so an HLOOKUP over
-'   rows 10:300 only counts for the one cell it actually returns.
+'   rows 5:300 only counts for the one cell it actually returns.
 '------------------------------------------------------------
 Public Sub FindDependents()
     Dim S As Range, wb As Workbook, ws As Worksheet
@@ -503,7 +1069,8 @@ Public Sub FindDependents()
     If oneSheet And deps.Count > 1 Then zeroText = "select all " & deps.Count
 
     pick = PickFromList(nm1 & "!" & S.Address(False, False) & " is used by " & deps.Count & " cell(s)", _
-                        "", items, zeroText, "1")
+                        "From " & nm1 & "!" & S.Address(False, False) & " = " & Left$(S.Cells(1, 1).Text, 20) & vbNewLine, _
+                        items, zeroText, "1")
     If pick < 0 Then Exit Sub                         ' Cancel
 
     If pick = 0 Then
@@ -511,11 +1078,9 @@ Public Sub FindDependents()
         For k = 2 To deps.Count
             Set u = Union(u, deps(k))
         Next k
-        PushBack ActiveCell
-        Application.Goto u, False
+        JumpTo u, ActiveCell
     Else
-        PushBack ActiveCell
-        Application.Goto deps(pick), False
+        JumpTo deps(pick), ActiveCell
     End If
     Exit Sub
 EH:
@@ -542,7 +1107,7 @@ End Function
 ' Core: list the source ranges of a formula cell
 '------------------------------------------------------------
 ' forDeps = True (used by FindDependents): also count single cells used as
-' lookup keys / indexes (e.g. $B$2 and $A5 in an HLOOKUP), because changing
+' lookup keys / indexes (e.g. $B$2 and $T9 in an HLOOKUP), because changing
 ' them changes the result too.
 Public Function FindSources(ByVal c As Range, Optional ByVal forDeps As Boolean = False) As Collection
     Dim res As Collection, ws As Worksheet, t As Range, args As Collection
