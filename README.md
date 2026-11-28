@@ -21,7 +21,7 @@ All shortcuts are **Ctrl+Shift+a letter** (on a Mac: the Control key, not Comman
 |---|---|
 | Click a formula cell | The status bar shows the source cell and its value, e.g. `Source: Data!K4 = 3,928` |
 | `Ctrl+Shift+D` | Go to the source cell |
-| `Ctrl+Shift+V` | Go back to where you jumped from (remembers the last 50 jumps) |
+| `Ctrl+Shift+B` | Go back to where you jumped from (remembers the last 50 jumps) |
 | `Ctrl+Shift+N` | Reverse: which formulas in this workbook take their value from the selected cell |
 | `Ctrl+Shift+E` | Edit the source cell in a small box, without leaving your sheet. If the source is itself a formula, you can step deeper to the cell that was actually typed in |
 | `Ctrl+Shift+Z` | Undo the last `Ctrl+Shift+E` edit (last 30 edits) |
