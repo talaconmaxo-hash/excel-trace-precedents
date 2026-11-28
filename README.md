@@ -4,6 +4,8 @@
 A small VBA add-in for Excel: click a formula cell and see the exact cell it reads from,
 jump there, jump back, and even edit that source cell without leaving the sheet you are on.
 
+![Excel's Ctrl+[ selects the whole lookup table; Trace Source goes to the exact cell](docs/images/compare.png)
+
 ## Why
 
 In planning and reporting work, one number in a summary is often the end of a long chain of
@@ -29,6 +31,8 @@ table, not the one cell the lookup actually returns.
 ## Install
 
 Desktop Excel (Mac or Windows). VBA does not run in Excel on the web.
+
+![Install in 5 steps: download, open the VBA editor, import both files, save as an add-in, use it](docs/images/install.png)
 
 1. Download `src/TraceSource.bas` and `src/CTraceEvents.cls`.
 2. Open the Visual Basic Editor
