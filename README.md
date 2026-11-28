@@ -1,4 +1,4 @@
-# Excel Trace Source
+# Trace Source: trace precedents in Excel, down to the exact lookup cell
 
 **Where did this number come from?**
 A small VBA add-in for Excel: click a formula cell and see the exact cell it reads from,
