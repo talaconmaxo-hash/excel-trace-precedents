@@ -4,7 +4,7 @@ Attribute VB_Name = "TraceSource"
 '
 '   Click a formula cell -> status bar shows the source cell + value
 '   Ctrl+Shift+D         -> go to that source cell
-'   Ctrl+Shift+V         -> go back (remembers up to 50 jumps)
+'   Ctrl+Shift+B         -> go back (remembers up to 50 jumps)
 '   Ctrl+Shift+N         -> reverse: which formulas take their value
 '                           from the selected cell (same workbook)
 '   Ctrl+Shift+E         -> edit the source cell in a small box,
@@ -29,11 +29,11 @@ Private mLastInputs As Collection
 
 Private Const LOOKUP_FUNCS As String = "|HLOOKUP|VLOOKUP|XLOOKUP|INDEX|OFFSET|INDIRECT|"
 Private Const KEY_GO As String = "^+d"
-Private Const KEY_BACK As String = "^+v"
+Private Const KEY_BACK As String = "^+b"
 Private Const KEY_USERS As String = "^+n"
 Private Const KEY_EDIT As String = "^+e"
 Private Const KEY_UNDO As String = "^+z"
-Private Const HINT As String = "      [Ctrl+Shift+D] go   [Ctrl+Shift+E] edit   [Ctrl+Shift+V] back"
+Private Const HINT As String = "      [Ctrl+Shift+D] go   [Ctrl+Shift+E] edit   [Ctrl+Shift+B] back"
 Private Const BOX_MAX As Long = 240        ' longest text one input box may hold
 
 '------------------------------------------------------------
@@ -85,7 +85,7 @@ Public Sub ShowPreview(ByVal Target As Range)
 
     If Not mBack Is Nothing Then
         If mBack.Count > 0 Then
-            Application.StatusBar = "[Ctrl+Shift+V] back to " & Describe(mBack(mBack.Count), Target)
+            Application.StatusBar = "[Ctrl+Shift+B] back to " & Describe(mBack(mBack.Count), Target)
             Exit Sub
         End If
     End If
@@ -127,7 +127,7 @@ EH:
 End Sub
 
 '------------------------------------------------------------
-' Ctrl+Shift+V : go back to where you jumped from
+' Ctrl+Shift+B : go back to where you jumped from
 '------------------------------------------------------------
 Public Sub GoBack()
     Dim r As Range

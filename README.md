@@ -23,7 +23,7 @@ table, not the one cell the lookup actually returns.
 |---|---|
 | Click a formula cell | The status bar shows the source cell and its value |
 | `Ctrl+Shift+D` | Go to the source cell (if there are several, pick one from a list) |
-| `Ctrl+Shift+V` | Go back to where you jumped from (remembers up to 50 jumps) |
+| `Ctrl+Shift+B` | Go back to where you jumped from (remembers up to 50 jumps) |
 | `Ctrl+Shift+N` | Reverse: which formulas in this workbook take their value from the selected cell |
 | `Ctrl+Shift+E` | Edit the source cell in a small box, without leaving your sheet. If the source is itself a formula, you can step deeper to the cell that was actually typed in |
 | `Ctrl+Shift+Z` | Undo the last `Ctrl+Shift+E` edit (last 30 edits) |
@@ -49,8 +49,6 @@ Desktop Excel (Mac or Windows). VBA does not run in Excel on the web.
 - If the source is in a **closed workbook**, open that workbook first.
 - `Ctrl+Shift+N` searches the **current workbook** only.
 - Like any macro that edits cells, `Ctrl+Shift+E` clears Excel's normal Undo list; use `Ctrl+Shift+Z` instead.
-- In recent Microsoft 365 versions, `Ctrl+Shift+V` is Excel's own *Paste Values* shortcut. While Trace Source is on,
-  it is used for "go back". Run `TraceOff` to get it back, or change `KEY_BACK` at the top of `TraceSource.bas`.
 
 ---
 
@@ -69,7 +67,7 @@ bảng chứ không chỉ đúng ô mà hàm thực sự lấy ra.
 |---|---|
 | Bấm vào ô có công thức | Thanh trạng thái hiện ô nguồn và giá trị của nó |
 | `Ctrl+Shift+D` | Nhảy tới ô nguồn (nếu có nhiều nguồn thì chọn từ danh sách) |
-| `Ctrl+Shift+V` | Quay lại chỗ vừa nhảy đi (nhớ tối đa 50 lần nhảy) |
+| `Ctrl+Shift+B` | Quay lại chỗ vừa nhảy đi (nhớ tối đa 50 lần nhảy) |
 | `Ctrl+Shift+N` | Chiều ngược lại: những công thức nào trong file đang lấy giá trị từ ô đang chọn |
 | `Ctrl+Shift+E` | Sửa ô nguồn trong một hộp nhỏ, không cần rời sheet đang xem. Nếu ô nguồn cũng là công thức, có thể đi sâu tiếp tới ô được gõ tay |
 | `Ctrl+Shift+Z` | Hoàn tác lần sửa `Ctrl+Shift+E` gần nhất (nhớ 30 lần) |
@@ -94,8 +92,6 @@ Dùng cho Excel bản desktop (Mac hoặc Windows). VBA không chạy trên Exce
 - Nếu ô nguồn nằm trong **file đang đóng**, hãy mở file đó trước.
 - `Ctrl+Shift+N` chỉ tìm trong **file hiện tại**.
 - Giống mọi macro sửa ô, `Ctrl+Shift+E` sẽ xoá lịch sử Undo bình thường của Excel; hãy dùng `Ctrl+Shift+Z` để hoàn tác.
-- Trên Microsoft 365 bản mới, `Ctrl+Shift+V` là phím tắt *Paste Values* có sẵn của Excel. Khi Trace Source đang bật,
-  phím này được dùng để "quay lại". Chạy `TraceOff` để lấy lại, hoặc đổi `KEY_BACK` ở đầu file `TraceSource.bas`.
 
 ---
 
