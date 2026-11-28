@@ -4,7 +4,7 @@
 A small VBA add-in for Excel: click a formula cell and see the exact cell it reads from,
 jump there, jump back, and even edit that source cell without leaving the sheet you are on.
 
-![Excel's Ctrl+[ selects the whole lookup table; Trace Source goes to the exact cell](docs/images/compare.png)
+![Excel's Trace Precedents selects the whole lookup table; Trace Source goes to the exact cell](docs/images/compare.png)
 
 ## Why
 
